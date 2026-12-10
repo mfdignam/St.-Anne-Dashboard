@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex">
+<title>Dashboard lock setup</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f6f7f5; color: #1c2321; margin: 0; padding: 24px 16px; }
+  .box { max-width: 520px; margin: 0 auto; background: #fff; border: 1px solid #e2e6e3; border-radius: 14px; padding: 22px; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { font-size: 14px; line-height: 1.5; color: #5b6663; }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
+  input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 10px 12px; border: 1px solid #e2e6e3; border-radius: 10px; }
+  button { margin-top: 16px; font-size: 15px; font-weight: 600; padding: 10px 16px; border: 0; border-radius: 10px; background: #1f7a4d; color: #fff; cursor: pointer; }
+  textarea { width: 100%; box-sizing: border-box; height: 150px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; padding: 10px; border: 1px solid #e2e6e3; border-radius: 10px; margin-top: 8px; word-break: break-all; }
+  #err { color: #9c2a26; font-size: 13px; margin-top: 10px; min-height: 1em; }
+  #ok { color: #1f7a4d; font-size: 13px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Dashboard lock setup</h1>
+  <p>Type your usual dashboard passphrase twice. This page makes a new lock for the dashboard right here in your browser. Your passphrase never leaves this page, and the page sends nothing anywhere.</p>
+  <form id="f">
+    <label for="p1">Passphrase</label>
+    <input id="p1" type="password" autocomplete="off">
+    <label for="p2">Passphrase again</label>
+    <input id="p2" type="password" autocomplete="off">
+    <button type="submit">Make the lock</button>
+    <div id="err"></div>
+  </form>
+  <div id="out" hidden>
+    <p>Done. Copy the text below and paste it to Claude. It's safe to share: it can only be opened with your passphrase.</p>
+    <textarea id="blob" readonly></textarea>
+    <button id="copy" type="button">Copy</button>
+    <div id="ok"></div>
+  </div>
+</div>
+<script>
+(function () {
+  var ITER = 250000;
+  function b64(buf) { var s = "", b = new Uint8Array(buf); for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); return btoa(s); }
+  async function wrapKey(pass, salt) {
+    var base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), { name: "PBKDF2" }, false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: ITER, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  }
+  var form = document.getElementById("f"), err = document.getElementById("err");
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    err.textContent = "";
+    var p1 = document.getElementById("p1"), p2 = document.getElementById("p2");
+    if (!p1.value) { err.textContent = "Type your passphrase."; return; }
+    if (p1.value !== p2.value) { err.textContent = "The two entries don't match. Try again."; return; }
+    try {
+      var kp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+      var pub = await crypto.subtle.exportKey("spki", kp.publicKey);
+      var priv = await crypto.subtle.exportKey("pkcs8", kp.privateKey);
+      var salt = crypto.getRandomValues(new Uint8Array(16));
+      var iv = crypto.getRandomValues(new Uint8Array(12));
+      var k = await wrapKey(p1.value, salt);
+      var wrapped = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, k, priv);
+      // Check that the passphrase opens the lock before showing it.
+      var back = await crypto.subtle.decrypt({ name: "AES-GCM", iv: iv }, await wrapKey(p2.value, salt), wrapped);
+      await crypto.subtle.importKey("pkcs8", back, { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+      p1.value = ""; p2.value = "";
+      document.getElementById("blob").value = ["DASHLOCK1", b64(pub), b64(wrapped), b64(salt), b64(iv)].join(".");
+      form.hidden = true;
+      document.getElementById("out").hidden = false;
+    } catch (x) {
+      err.textContent = "Something went wrong making the lock. Reload the page and try again.";
+    }
+  });
+  document.getElementById("copy").addEventListener("click", function () {
+    var t = document.getElementById("blob");
+    t.select();
+    var done = function () { document.getElementById("ok").textContent = "Copied."; };
+    if (navigator.clipboard) navigator.clipboard.writeText(t.value).then(done, function () { document.execCommand("copy"); done(); });
+    else { document.execCommand("copy"); done(); }
+  });
+})();
+</script>
+</body>
+</html>
